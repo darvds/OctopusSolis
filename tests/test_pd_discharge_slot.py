@@ -134,7 +134,7 @@ class SessionScenarioTests(unittest.TestCase):
                                     ("value", EXPORT_SOC, "34"), ("switch", EXPORT_SWITCH, True)]])
 
     def test_no_spare_energy_leaves_slot_off(self):
-        app = armed_app()
+        app = armed_app({"pd_min_export_kwh": 0})
         app.g["_slots"]["export"]["unknown"] = False
         app.at("16:50")
         app.set_soc(30)
