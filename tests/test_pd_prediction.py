@@ -88,7 +88,7 @@ class PredictionTests(unittest.TestCase):
         self.assertEqual(p["export_window"], "17:35-18:00")
 
     def test_nothing_to_spare(self):
-        app = App()
+        app = App({"pd_min_export_kwh": 0})
         p = plan(app, session("17:00", "18:00"), local("12:00"), soc=40)
         self.assertEqual(p["discharge_current"], 0)
         self.assertEqual(p["predicted_export_kwh"], 0)
@@ -96,7 +96,7 @@ class PredictionTests(unittest.TestCase):
         self.assertEqual(p["estimated_octopoints"], 0)
 
     def test_overnight_window_before_session_assumes_full_battery(self):
-        app = App()
+        app = App({"pd_min_export_kwh": 0})
         sess = session("17:00", "18:00", day=6)
         p = plan(app, sess, local("22:00", day=5), soc=30)
         # Full at 05:30, then 11.5 h x 0.5 kW
@@ -106,7 +106,7 @@ class PredictionTests(unittest.TestCase):
         self.assertIsNone(p["export_window"])
 
     def test_load_profile_from_history(self):
-        app = App()
+        app = App({"pd_min_export_kwh": 0})
         p = plan(app, session("17:00", "18:00"), local("12:00"), profile={17: 2.0})
         self.assertEqual(p["predicted_house_load_kwh"], 2.0)
         # Battery gives 1.75 kW, house needs 2 kW: a little import, nothing exported.
@@ -140,7 +140,7 @@ class PredictionTests(unittest.TestCase):
     def test_spare_only_covers_the_house_forces_nothing(self):
         # The old plan forced 10 A here: exactly the house load, so any spike
         # above it came from the grid. Self-use covers the house anyway.
-        app = App()
+        app = App({"pd_min_export_kwh": 0})
         p = plan(app, session("17:00", "18:00"), local("17:30"), soc=40)
         self.assertEqual(p["spare_kwh"], 0.25)
         self.assertEqual(p["discharge_current"], 0)

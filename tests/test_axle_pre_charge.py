@@ -323,10 +323,11 @@ class PowerDownMinExportTests(unittest.TestCase):
         self.assertEqual(state, "no_spare_energy")
         self.assertEqual(attrs["released_for_min_export_kwh"], 0)
 
-    def test_nothing_released_without_the_pre_charge(self):
+    def test_released_without_the_pre_charge_too(self):
         _, state, attrs = token_app(axle={"pre_charge": False}).status()
-        self.assertEqual(state, "no_spare_energy")
-        self.assertEqual(attrs["released_for_min_export_kwh"], 0)
+        self.assertEqual(state, "armed")
+        self.assertGreaterEqual(attrs["predicted_export_kwh"], 0.5)
+        self.assertGreater(attrs["released_for_min_export_kwh"], 0)
 
 
 class MinCutOffSocTests(unittest.TestCase):
