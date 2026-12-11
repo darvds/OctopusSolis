@@ -51,7 +51,7 @@ from zoneinfo import ZoneInfo
 log = logging.getLogger("pyscript.solis_octopus")
 log.setLevel(logging.DEBUG)
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 
 # -----------------------------
 # Solis Modbus entities (Grid Time of Use, 6 slots)
@@ -248,6 +248,13 @@ PD_AUTO_JOIN = _cfg_bool("auto_join", True, PDC)
 # session's token), releasing battery held back for an Axle export event that
 # the pre-charge tops up again anyway.
 PD_MIN_EXPORT_KWH = max(0.0, float(PDC.get("min_export_kwh", 0.5)))
+# The Octopus integration's "Octoplus Power Down Baseline" sensor (disabled by
+# default there): the usage Octopus expects in each half-hour of the next
+# joined session. With it, every half-hour of the session exports at least its
+# baseline plus `baseline_margin_kwh`, so the session's net usage is negative.
+PD_BASELINE_ENTITY = str(PDC.get("baseline_entity", "")) if PD_ENABLED else ""
+PD_COVER_BASELINE = _cfg_bool("cover_baseline", bool(PD_BASELINE_ENTITY), PDC) and bool(PD_BASELINE_ENTITY)
+PD_BASELINE_MARGIN_KWH = max(0.0, float(PDC.get("baseline_margin_kwh", 0.1)))
 
 # --- Peak export ---
 PEAK_EXPORT = _cfg_bool("enabled", bool(PKC), PKC)
@@ -818,6 +825,27 @@ def pd_sessions():
     return joined, available
 
 
+def pd_baselines(start, end):
+    """{UTC half-hour start: baseline kWh} from the baseline sensor for [start, end)."""
+    out = {}
+    if not PD_COVER_BASELINE:
+        return out
+    for item in _attrs(PD_BASELINE_ENTITY).get("baselines") or []:
+        if not isinstance(item, dict):
+            continue
+        a = parse_dt(item.get("start"))
+        try:
+            kwh = float(item.get("baseline"))
+        except (TypeError, ValueError):
+            continue
+        if a is None or math.isnan(kwh):
+            continue
+        a = floor_half_hour(a.astimezone(timezone.utc))
+        if start.astimezone(timezone.utc) - timedelta(minutes=30) < a < end.astimezone(timezone.utc):
+            out[a] = max(0.0, kwh)
+    return out
+
+
 def peak_switch_on():
     if not PEAK_SWITCH:
         return True
@@ -936,6 +964,9 @@ def export_windows(now):
                 w["start"], w["end"] = a, b
                 if (a, b) != (s["start"], s["end"]):
                     w["id"] = f"{s['id']}-{to_local(a).strftime('%H%M')}"
+                baselines = pd_baselines(a, b)
+                if baselines:
+                    w["baselines"] = baselines
                 segments.append(w)
 
     for p in peak_windows(now):
@@ -1291,6 +1322,53 @@ def predict(session, now, soc, voltage, load_profile, solar, later=None, drain_t
                 release = min(releasable, release + cap / 100.0)
             min_export_released_kwh = release
 
+    # Baseline: export at least each half-hour's baseline (plus a margin) in
+    # that half-hour, so the session's net usage is negative throughout. That
+    # takes a steady discharge from the start of the window, at the rate the
+    # most demanding half-hour needs; the evening reserve and battery held for
+    # later windows are given up for it, down to the floor.
+    baselines = session.get("baselines") or {}
+    bl = {"baseline_kwh": None, "baseline_export_kw": None, "baseline_covered": None,
+          "released_for_baseline_kwh": 0.0}
+    cover_from_start = False
+    baseline_released_kwh = 0.0
+    if session.get("kind", "power_down") == "power_down" and baselines and hours > 0 and full_kw > 0:
+        need_kw = 0.0
+        baseline_kwh = 0.0
+        for t, h in session_periods:
+            slot = baselines.get(floor_half_hour(t))
+            if slot is None:
+                continue
+            per_hour = (slot + PD_BASELINE_MARGIN_KWH) / 0.5
+            baseline_kwh += slot * h / 0.5
+            need_kw = max(need_kw, (per_hour + load_kw(t) - solar_kw(t)) / DISCHARGE_EFFICIENCY)
+        bl["baseline_kwh"] = round(baseline_kwh, 2)
+        bl["baseline_export_kw"] = round(need_kw, 2)
+        bl["baseline_covered"] = False
+        needed = need_kw * hours
+        if need_kw <= full_kw + 1e-6:
+            if battery_at_start - target_kwh >= needed - 1e-6:
+                cover_from_start = True
+            else:
+                # Release in whole SOC steps, as for the minimum export.
+                released = min_export_released_kwh
+                most = released + max(0.0, held_kwh - released + RESERVE_MARGIN * evening_kwh)
+                release = released
+                while True:
+                    trial = reserve_for(held_kwh - release)
+                    if battery_at_start - trial[2] >= needed - 1e-6:
+                        break
+                    if release >= most - 1e-9:
+                        trial = None
+                        break
+                    release = min(most, release + cap / 100.0)
+                if trial is not None:
+                    reserve_kwh, stop_soc, target_kwh = trial
+                    baseline_released_kwh = release - released
+                    bl["released_for_baseline_kwh"] = round(baseline_released_kwh, 2)
+                    cover_from_start = True
+        bl["baseline_covered"] = cover_from_start
+
     # Top up before the window: enough for full rate from start to end.
     pc = {"pre_charge_kwh": 0.0, "pre_charge_start": None, "pre_charge_window": None,
           "pre_charge_soc": None, "pre_charge_current": None, "pre_charge_needed_kwh": None}
@@ -1337,7 +1415,7 @@ def predict(session, now, soc, voltage, load_profile, solar, later=None, drain_t
     # net load, full rate after it uses full_kw, and together they use the spare.
     export_start = end
     if hours > 0 and full_kw > 0:
-        if full_kw * hours <= spare_kwh:
+        if cover_from_start or full_kw * hours <= spare_kwh:
             export_start = start
         elif self_use(start, end) < spare_kwh:
             used = self_use(start, end)
@@ -1414,7 +1492,7 @@ def predict(session, now, soc, voltage, load_profile, solar, later=None, drain_t
         "battery_at_start_without_pre_charge_kwh": round(without_pre_charge_kwh, 2),
         "reserve_kwh": round(reserve_kwh, 2),
         "target_kwh": round(target_kwh, 2),
-        "held_for_power_down_kwh": round(max(0.0, held_kwh - min_export_released_kwh), 2),
+        "held_for_power_down_kwh": round(max(0.0, held_kwh - min_export_released_kwh - baseline_released_kwh), 2),
         "released_for_min_export_kwh": round(min_export_released_kwh, 2),
         "evening_load_kwh": round(evening_kwh, 2),
         "spare_kwh": round(spare_kwh, 2),
@@ -1434,6 +1512,7 @@ def predict(session, now, soc, voltage, load_profile, solar, later=None, drain_t
         "estimated_export_value_pence": round(value_pence, 1),
     }
     result.update(pc)
+    result.update(bl)
     return result
 
 
