@@ -283,6 +283,9 @@ Your dashboards keep working. `sensor.solis_ev_charge_slot`, `sensor.octopus_hap
 | `power_down_events_entity` | **required** | `event.octopus_energy_<account>_octoplus_power_down_events` |
 | `auto_join` | `true` | Join every available session |
 | `min_export_kwh` | `0.5` | Always export at least this much in a session, so it earns the session's token. When there isn't enough spare battery, the app gives up what it held back for later windows and the evening reserve, down to the floor, so the evening may need more from the grid. `0` turns this off. |
+| `baseline_entity` | none | The Octopus integration's Power Down baseline sensor, e.g. `sensor.octopus_energy_electricity_<serial>_<mpan>_octoplus_power_down_baseline` (disabled by default in that integration: enable it under its device). Each half-hour of the next joined session then exports at least its baseline plus `baseline_margin_kwh`, so net usage stays negative: the export runs at a steady rate from the start of the session, using the evening reserve and battery held for later windows if needed (down to the floor). If that still isn't enough, the session is planned as usual and `baseline_covered` is `false`. |
+| `baseline_margin_kwh` | `0.1` | Extra export per half-hour on top of the baseline, for load spikes the battery's discharge current doesn't cover |
+| `cover_baseline` | `true` if `baseline_entity` is set | Turn the baseline cover off without removing the entity |
 
 **`peak_export:`**
 

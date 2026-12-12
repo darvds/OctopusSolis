@@ -2,6 +2,10 @@
 
 The version is shown as `version` on `sensor.solis_power_down` and in the startup log line.
 
+## 2.5.0 (2026-12-11)
+
+- Power Down baseline: set `power_down: baseline_entity` to the Octopus integration's "Octoplus Power Down Baseline" sensor (enable it first; it's disabled by default) and every half-hour of a joined session exports at least that half-hour's baseline plus `baseline_margin_kwh` (0.1 kWh), so net usage is negative for the whole session. The export then runs at a steady rate from the start of the session instead of self-use first, and gives up the evening reserve and battery held for later windows for it, down to the floor. If even that can't cover it (or the export limit is too low), the session is planned as before. New attributes on `sensor.solis_power_down`: `baseline_kwh`, `baseline_export_kw`, `baseline_covered`, `released_for_baseline_kwh`.
+
 ## 2.4.1 (2026-12-03)
 
 - Fixed: a Power Down session now always exports at least `power_down: min_export_kwh` (0.5 kWh). When the battery has no spare energy, the app gives up the evening reserve (and battery held for later windows) for it, down to the floor. Before, it only gave up battery held for an Axle event, so on a low battery the session exported nothing ("export skipped: not enough spare energy").
